@@ -408,7 +408,8 @@ class Subscription < ApplicationRecord
           )
         elsif !from_failed_charge_email
           if purchase.has_payment_network_error?
-            schedule_charge(1.hour.from_now)
+            # Only after the first try. The processor may have taken the money, so a retry stops here.
+            schedule_charge(1.hour.from_now) if earlier_renewal_failures(purchase).none?
           else
             if purchase.error_code == PurchaseErrorCode::BLOCKED_SANCTIONED_LOCATION
               # Sanctions screening rejects the renewal in a `before_create` validation, so no charge
@@ -416,8 +417,11 @@ class Subscription < ApplicationRecord
               # on the subscription is the only screened signal the subscriber can change.
               CustomerLowPriorityMailer.subscription_charge_blocked_location(id).deliver_later(queue: "low")
             elsif purchase.has_payment_error?
-              CustomerLowPriorityMailer.subscription_card_declined(id).deliver_later(queue: "low")
-              ChargeDeclinedReminderWorker.perform_in(ALLOWED_TIME_BEFORE_FAIL_AND_UNSUBSCRIBE - CHARGE_DECLINED_REMINDER_EMAIL, id)
+              # Once per missed renewal: a failed retry tells the buyer nothing new.
+              if earlier_renewal_failures(purchase).none?(&:has_retryable_payment_error?)
+                CustomerLowPriorityMailer.subscription_card_declined(id).deliver_later(queue: "low")
+                ChargeDeclinedReminderWorker.perform_in(ALLOWED_TIME_BEFORE_FAIL_AND_UNSUBSCRIBE - CHARGE_DECLINED_REMINDER_EMAIL, id)
+              end
             else
               CustomerLowPriorityMailer.subscription_charge_failed(id).deliver_later(queue: "low")
             end
@@ -1226,18 +1230,29 @@ class Subscription < ApplicationRecord
   # A soft decline is retried once a day while the subscription is inside its grace period, at most
   # MAX_SOFT_DECLINE_RETRIES times for one missed renewal. Hard declines never reach this.
   def schedule_soft_decline_retry(failed_purchase)
-    since = end_time_of_last_paid_period || created_at
-    earlier_failures = purchases.failed.where("purchases.created_at > ?", since).where.not(id: failed_purchase.id).count
-    return if earlier_failures >= MAX_SOFT_DECLINE_RETRIES
+    earlier_failures = earlier_renewal_failures(failed_purchase)
+    return if earlier_failures.size >= MAX_SOFT_DECLINE_RETRIES
+    # After any other failure the money may have moved, so only a run of soft declines is retried.
+    return unless earlier_failures.all?(&:has_retryable_payment_error?)
+    # A charge on an Indian card can stay in progress for 26 hours. A buyer who pays by hand
+    # meanwhile would pay twice.
+    return if failed_purchase.is_an_async_off_session_charge_in_india?
 
     retry_at = 1.day.from_now
     return if retry_at >= terminate_by
 
-    schedule_charge(retry_at)
+    schedule_charge(retry_at, retry_of: failed_purchase)
   end
 
-  def schedule_charge(scheduled_time)
-    RecurringChargeWorker.perform_at(scheduled_time, id)
+  # Failed tries at the renewal that is due, before the given one. They all fall in the grace period.
+  def earlier_renewal_failures(purchase)
+    purchases.failed.where("purchases.id < ? AND purchases.created_at > ?", purchase.id, ALLOWED_TIME_BEFORE_FAIL_AND_UNSUBSCRIBE.ago)
+  end
+
+  def schedule_charge(scheduled_time, retry_of: nil)
+    # RecurringChargeWorker books a retry during its own run, and its unique lock is held until that
+    # run ends. With the same arguments the retry would be dropped without an error.
+    RecurringChargeWorker.perform_at(scheduled_time, *(retry_of ? [id, false, nil, retry_of.id] : [id]))
     Rails.logger.info("Scheduled RecurringChargeWorker(#{id}) to run at #{scheduled_time}")
   end
 

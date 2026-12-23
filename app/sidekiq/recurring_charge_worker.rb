@@ -4,7 +4,8 @@ class RecurringChargeWorker
   include Sidekiq::Job
   sidekiq_options retry: 5, queue: :default, lock: :until_executed
 
-  def perform(subscription_id, ignore_consecutive_failures = false, _deprecated = nil)
+  # retry_of is the id of the declined purchase that a daily retry was booked for.
+  def perform(subscription_id, ignore_consecutive_failures = false, _deprecated = nil, retry_of = nil)
     ApplicationRecord.connected_to(role: :writing) do
       SuoSemaphore.recurring_charge(subscription_id).lock do
         Rails.logger.info("Processing RecurringChargeWorker#perform(#{subscription_id})")
@@ -47,6 +48,8 @@ class RecurringChargeWorker
 
         return if last_purchase.in_progress? && last_purchase.sync_status_with_charge_processor
         return if subscription.has_a_charge_in_progress?
+        # There was another try since. If it crashed, Sidekiq runs this job again, and the money may have moved.
+        return if retry_of && last_purchase.id != retry_of
         if ignore_consecutive_failures && last_purchase.failed? && !indian_card_mandate_recovered
           if subscription.seconds_overdue_for_charge > Subscription::ALLOWED_TIME_BEFORE_FAIL_AND_UNSUBSCRIBE
             Rails.logger.info("RecurringChargeWorker#perform(#{subscription_id}): marking subscription failed")
