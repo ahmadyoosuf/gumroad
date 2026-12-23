@@ -1,19 +1,14 @@
 # frozen_string_literal: true
 
-# Replays membership renewals day by day through Gumroad's own code and prints what each buyer went through.
-#
-#   bundle exec ruby renewal_replay.rb        from the root of a checkout that can run its specs
-#
-# Run it on main, then on the branch. It uses the test database, a real Redis and a real Sidekiq
-# processor, with the job lock switched on as it is outside tests. The clock is fake, and so are
-# Stripe and PayPal, which answer from FakeStripe and FakePaypal below. Nothing leaves the machine.
-# LOCK=until_executing changes only the lock, to show what that one word would do by itself. It empties
-# the two Redis databases it is given and deactivates the subscriptions in the test database.
+# Replays membership renewals through Gumroad's code, with a fake clock, Stripe and PayPal.
+# Run from the root of a checkout: bundle exec ruby renewal_replay.rb
+# LOCK=until_executing tries that lock instead.
+# Empties the two Redis databases it uses and deactivates subscriptions in the test database.
 
 ENV["RAILS_ENV"] = "test"
 ENV["DISABLE_TEST_REDIS_ISOLATION"] = "1"
 STDERR.reopen(File::NULL) unless ENV["DEBUG"]
-require "sidekiq/cli" # Sidekiq.server? is true, so config/initializers/sidekiq.rb installs the server middleware
+require "sidekiq/cli" # makes Sidekiq.server? true
 require File.expand_path("config/environment", Dir.pwd)
 require "factory_bot_rails"
 require "webmock"
@@ -28,7 +23,7 @@ FactoryBot.definition_file_paths = [Rails.root.join("spec/support/factories").to
 FactoryBot.reload
 RecurringChargeWorker.sidekiq_options(lock: ENV["LOCK"].to_sym) if ENV["LOCK"]
 
-# Takes the money or says no, one answer per charge attempt. The last answer repeats.
+# One answer per charge attempt. The last one repeats.
 class FakeStripe
   attr_accessor :answers, :before_reply, :sellers_own_account, :failed_reads
   attr_reader :attempts, :taken
@@ -41,7 +36,6 @@ class FakeStripe
     path, params = request.uri.path, Rack::Utils.parse_nested_query(request.body.to_s)
     case [request.method, path]
     in [:post, "/v1/payment_intents"]
-      # A resent request with the same key is the same charge, as at Stripe.
       reply = @seen[request.headers["Idempotency-Key"]] ||= answer(params)
       before_reply&.call
       reply
@@ -96,7 +90,7 @@ class FakeStripe
     def error(status, **body) = { status:, headers: { "Content-Type" => "application/json" }, body: { error: body }.to_json }
 end
 
-# Takes the money for every order. The first capture answers with an error all the same.
+# Takes the money, but answers the first capture with an error.
 module FakePaypal
   ORDERS = {}
 
@@ -166,7 +160,7 @@ def new_member(answers, first_run: :booked, setup: nil)
   end
 end
 
-# The seller takes payments on a Stripe account of their own, and Gumroad's first look at a finished charge fails.
+# Seller's own Stripe account. The first read of a finished charge fails.
 OWN_STRIPE_ACCOUNT = lambda do |_, seller|
   create(:merchant_account_stripe_connect, user: seller)
   Feature.activate_user(:merchant_migration, seller)
@@ -189,7 +183,6 @@ def replay(title, answers, days: 6, periods: 1, first_run: :booked, setup: nil)
   sweep = now
   while now <= stop
     travel_to(now) do
-      # The safety net: every 6 hours it looks for memberships that missed a charge.
       if now >= sweep
         FindSubscriptionsWithMissingChargeWorker.perform_async(subscription.id % 10)
         sweep += 6.hours
@@ -234,7 +227,7 @@ def run_together(title, *jobs)
   report_charges(title, subscription)
 end
 
-# kill -9 right after Stripe took the money and before Gumroad saved anything about it.
+# kill -9 after Stripe takes the money, before Gumroad saves it.
 def kill_midway(title)
   subscription = new_member(%i[paid])
   due = START + subscription.period
@@ -253,7 +246,7 @@ def kill_midway(title)
   report_charges(title, subscription, *notes)
 end
 
-# The first try failed on the old code, and this code takes over in the middle of the 5 days.
+# Deployed mid-grace, after a first try on the old code.
 def deploy_midway(title, retry_booked:)
   subscription = new_member(%i[declined], first_run: :missed)
   due = START + subscription.period
