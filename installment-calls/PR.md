@@ -74,6 +74,4 @@ Verification: verified @ 2b3dfb3ebba8af1c74b9f11fd3bcc42b577499fb (ran: call, pu
 AI-Model: claude-opus-5-6
 AI-Provider: Anthropic
 AI-Prompt: (summarised) A call sold on an installment plan is charged
- only once, purchase.rb:408. Verify it first.
-AI-Prompt: (summarised) Do the fixes one by one, each scored 7.5 or
- more, and keep the PR writing simple.
+ only once. Verify it, then fix it with a small change and specs.
