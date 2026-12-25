@@ -83,6 +83,13 @@ Verification: verified @ fad48ce11694566621c104f316ffd063556cc9bc (ran: price ch
 
 AI-Model: claude-opus-5-6
 AI-Provider: Anthropic
-AI-Prompt: (summarised) Apply a membership price change to the members
- it skips: fixed-length, no card, and used first-month codes. Queue the
- job only after the prices are saved.
+AI-Prompt: Raising a membership price for existing members:
+ fixed-length members stop being charged but keep access; gifts stay
+ active unpaid; a member on a used first-month code goes from $10 to $2
+ for good; the job is queued before the save commits.
+ subscription.rb:1421, schedule_membership_price_updates_job.rb:51,
+ variant_category_updater_service.rb:402-408. Don't ship the queueing
+ fix before the others. Don't auto-apply a second raise after the old
+ date.
+AI-Prompt: (summarised) Do the fixes one by one, each scored 7.5 or
+ more, and keep the PR writing simple.
