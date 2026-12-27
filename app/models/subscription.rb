@@ -1093,6 +1093,15 @@ class Subscription < ApplicationRecord
     nil
   end
 
+  # A restart at checkout can show the listed currency on a membership that was billed in dollars.
+  def record_listed_currency_presentment!
+    currency = link.price_currency_type.to_s.downcase
+    return if current_later_charge_presentment&.presentment_currency == currency
+
+    attributes = indian_card_recovery_presentment_attributes(currency)
+    later_charge_presentments.create!(**attributes, effective_from: Time.current) if attributes.present?
+  end
+
   # The listed-currency fixing a recovery would record, or nil when there is none to record. May fetch a rate.
   def indian_card_recovery_presentment_attributes(currency)
     # Record the price the renewal will actually bill — the currently authorized renewal
@@ -1127,11 +1136,20 @@ class Subscription < ApplicationRecord
     merchant_account = renewal_merchant_account
     StripeChargeProcessor.indian_card_mandate_currency_supported?(currency) &&
       StripeChargeProcessor.charge_minor_units_compatible?(currency) &&
-      Checkout::BuyerCurrencyEligibility.supported_merchant_account?(merchant_account) &&
+      indian_card_renewal_merchant_account_supported?(merchant_account, currency) &&
       Checkout::BuyerCurrencyEligibility.usd_settling_merchant_account?(
         merchant_account,
         presentment_currency: currency
       )
+  end
+
+  # On a managed account, a member approved the listed currency only if checkout charged it.
+  def indian_card_renewal_merchant_account_supported?(merchant_account, currency)
+    return true if Checkout::BuyerCurrencyEligibility.supported_merchant_account?(merchant_account)
+
+    link.price_currency_type == currency &&
+      current_later_charge_presentment&.presentment_currency == currency &&
+      Checkout::BuyerCurrencyEligibility.supported_forced_currency_charge_model?(merchant_account)
   end
 
   def renewal_merchant_account
