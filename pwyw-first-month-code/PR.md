@@ -74,13 +74,13 @@ Purchase.successful.is_original_subscription_purchase
 
 ## Test Results
 
-- Subscription, purchase, order, renewal, offer code, checkout presenter and receipt specs: 3287 examples, 0 failures
-- Checkout component tests: 795 passed
+- Subscription, purchase, order, renewal, buyer currency, offer code, checkout presenter and receipt specs: 3591 examples, 0 failures
+- Checkout component tests: 813 passed
 - Without the change, 8 of the 12 new specs and both new checkout tests fail. The other 4 guard what must stay the same.
 - rubocop, eslint, typecheck: clean
 - Reviewed the final diff. The first version missed restarts at checkout and showed a cent less for a listed EUR price. Both are fixed and have tests.
 
-Verification: verified @ 29a727fe347eae32266e98c50796bf5096920543 (ran: subscription, purchase, order, renewal, offer code, checkout presenter and receipt specs; saw: 3287 examples, 0 failures, charges of $25, $50 and $50 where main charges $25, $5 and $5)
+Verification: verified @ ec9d56e2b609f021312943000df14a877f9a53f0 (ran: subscription, purchase, order, renewal, buyer currency, offer code, checkout presenter and receipt specs; saw: 3591 examples, 0 failures, and 8 of the 12 new specs fail on main)
 
 AI-Model: claude-opus-5-6
 AI-Provider: Anthropic
